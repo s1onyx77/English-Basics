@@ -1,0 +1,102 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Checkout repository code
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      # 2. Automatically locate the actual working directory
+      - name: Detect Working Directory
+        id: set-dir
+        run: |
+          if [ -d "English-Basics-main" ]; then
+            echo "WORK_DIR=English-Basics-main" >> $GITHUB_OUTPUT
+          else
+            echo "WORK_DIR=." >> $GITHUB_OUTPUT
+          fi
+
+      # 3. Setup Node.js v20
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # 4. Setup JDK 17 required for modern Android Gradle Plugins
+      - name: Setup Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      # 5. Setup Android SDK
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      # 6. Install Dependencies & Build Web Bundle
+      - name: Install Dependencies and Build Web Dist
+        run: |
+          cd ${{ steps.set-dir.outputs.WORK_DIR }}
+          
+          # Initialize package.json if missing
+          if [ ! -f package.json ]; then
+            npm init -y
+          fi
+          
+          npm install --legacy-peer-deps
+          
+          # Run build if build script exists, otherwise create basic fallback asset directory
+          if grep -q '"build":' package.json; then
+            npm run build
+          else
+            mkdir -p dist
+            cp index.html dist/ 2>/dev/null || true
+          fi
+
+      # 7. Setup Capacitor & Sync Native Android Container
+      - name: Configure Capacitor & Add Android Project
+        run: |
+          cd ${{ steps.set-dir.outputs.WORK_DIR }}
+          npm install @capacitor/core @capacitor/cli @capacitor/android --save-dev
+
+          # Create capacitor configuration
+          cat <<EOF > capacitor.config.json
+          {
+            "appId": "com.englishbasics.app",
+            "appName": "EnglishBasics",
+            "webDir": "dist",
+            "bundledWebRuntime": false
+          }
+          EOF
+
+          # Generate native Android directory if it doesn't exist
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          
+          npx cap sync android
+
+      # 8. Grant Execution Rights to Gradle and Build Debug APK
+      - name: Build Debug APK via Gradle
+        run: |
+          cd ${{ steps.set-dir.outputs.WORK_DIR }}/android
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace --no-daemon
+
+      # 9. Upload Artifact
+      - name: Upload Finished APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: EnglishBasics-Debug-APK
+          path: ${{ steps.set-dir.outputs.WORK_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
